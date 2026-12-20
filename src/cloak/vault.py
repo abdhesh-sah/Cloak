@@ -1,0 +1,231 @@
+"""High-level lock / unlock: the safe pipeline around archive + stream."""
+
+import os
+import shutil
+import stat
+import sys
+import tarfile
+import tempfile
+from pathlib import Path, PurePosixPath
+
+from .archive import UnsafeArchive, pack_folder, unpack_folder
+from .cipher import CloakError, NotACloakFile, WrongPasswordOrCorrupted
+from .kdf import DEFAULT_PARAMS, KdfParams
+from .stream import DEFAULT_CHUNK_SIZE, DecryptingReader, EncryptingWriter
+
+LOCKED_SUFFIX = ".locked"
+
+
+class UnsafeFolder(CloakError):
+    """Refusing to lock this folder (system folder, in use, link, ...)."""
+
+
+class InsufficientSpace(CloakError):
+    """Not enough free disk space to lock safely."""
+
+
+class TargetExists(CloakError):
+    """The output path already exists; we never overwrite."""
+
+
+class VerificationFailed(CloakError):
+    """The encrypted copy did not match the folder. The original was NOT touched."""
+
+
+class PartialDelete(CloakError):
+    """The operation succeeded, but the leftover file or folder could not be deleted."""
+
+
+# ---------- helpers ----------
+
+def _manifest(root: Path) -> dict[str, int | None]:
+    """Map relative path -> size (None for directories). '' is the folder itself."""
+    def _raise(err: OSError) -> None:
+        raise err
+
+    result: dict[str, int | None] = {"": None}
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_raise):
+        base = Path(dirpath)
+        for d in dirnames:
+            result[(base / d).relative_to(root).as_posix()] = None
+        for f in filenames:
+            path = base / f
+            result[path.relative_to(root).as_posix()] = path.stat().st_size
+    return result
+
+
+def _system_dirs() -> list[Path]:
+    found = []
+    for var in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"):
+        value = os.environ.get(var)
+        if value:
+            found.append(Path(value))
+    return found
+
+
+def _check_safe_to_lock(root: Path) -> None:
+    if root.is_symlink() or root.is_junction():
+        raise UnsafeFolder("Links and junctions cannot be locked")
+    if root.parent == root:
+        raise UnsafeFolder("A whole drive cannot be locked")
+    for p in _system_dirs():
+        if root == p or root.is_relative_to(p) or p.is_relative_to(root):
+            raise UnsafeFolder(f"This is, is inside, or contains a system folder: {p}")
+    home = Path.home()
+    if root == home or home.is_relative_to(root):
+        raise UnsafeFolder("Your user profile folder cannot be locked")
+    for busy in (Path.cwd(), Path(sys.executable)):
+        if busy.is_relative_to(root):
+            raise UnsafeFolder(
+                "This folder is in use by the running program "
+                "(current directory or program location)"
+            )
+
+
+def _free_space(path: Path) -> int:
+    return shutil.disk_usage(path).free
+
+
+def _check_space(parent: Path, expected: dict[str, int | None]) -> None:
+    needed = sum(s or 0 for s in expected.values()) + 2048 * len(expected) + (16 << 20)
+    free = _free_space(parent)
+    if free < needed:
+        raise InsufficientSpace(
+            f"Need about {needed >> 20} MB free next to the folder, only {free >> 20} MB available"
+        )
+
+
+def _verify(path: Path, password: str, expected: dict[str, int | None]) -> None:
+    """Decrypt the finished file from scratch and check it matches the manifest."""
+    found: dict[str, int | None] = {}
+    try:
+        with open(path, "rb") as f:
+            reader = DecryptingReader(f, password)
+            with tarfile.open(fileobj=reader, mode="r|") as tar:
+                for member in tar:
+                    parts = PurePosixPath(member.name).parts
+                    rel = "/".join(parts[1:])
+                    if member.isdir():
+                        found[rel] = None
+                    elif member.isfile():
+                        size = 0
+                        data = tar.extractfile(member)
+                        while block := data.read(1 << 20):
+                            size += len(block)
+                        found[rel] = size
+                    else:
+                        raise VerificationFailed(f"Unexpected entry type: {member.name!r}")
+            reader.drain()
+    except (tarfile.TarError, WrongPasswordOrCorrupted, NotACloakFile) as e:
+        raise VerificationFailed(f"The encrypted copy could not be read back: {e}") from e
+    if found != expected:
+        raise VerificationFailed(
+            "The encrypted copy does not match the folder "
+            "(did files change while locking?)"
+        )
+
+
+def _make_writable_and_retry(func, path, exc) -> None:
+    os.chmod(path, stat.S_IWRITE)     # Windows refuses to delete read-only files
+    func(path)
+
+
+def _remove_tree(path: Path) -> None:
+    shutil.rmtree(path, onexc=_make_writable_and_retry)
+
+
+# ---------- public API ----------
+
+def lock_folder(
+    folder: str | os.PathLike,
+    password: str,
+    params: KdfParams = DEFAULT_PARAMS,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+) -> Path:
+    """Lock `folder` into `<folder>.locked` next to it, then delete the original.
+
+    The original is deleted only after the encrypted copy has been written,
+    flushed to disk, read back and verified. Returns the path of the .locked file.
+    """
+    if not password:
+        raise ValueError("Password must not be empty")
+    root = Path(os.path.abspath(folder))
+    if not root.is_dir():
+        raise ValueError(f"Not a folder: {root}")
+    _check_safe_to_lock(root)
+
+    final = root.with_name(root.name + LOCKED_SUFFIX)
+    if os.path.lexists(final):
+        raise TargetExists(f"{final.name} already exists")
+
+    expected = _manifest(root)
+    _check_space(root.parent, expected)
+
+    fd, tmp_name = tempfile.mkstemp(dir=root.parent, prefix=".cloak-", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            with EncryptingWriter(f, password, params, chunk_size) as writer:
+                pack_folder(root, writer)
+            f.flush()
+            os.fsync(f.fileno())
+        _verify(tmp, password, expected)
+        if os.path.lexists(final):
+            raise TargetExists(f"{final.name} already exists")
+        os.replace(tmp, final)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+    try:
+        _remove_tree(root)
+    except OSError as e:
+        raise PartialDelete(
+            f"Your folder IS safely locked in '{final}', but the original could not be "
+            f"fully deleted ({e}). Close any program using its files "
+            f"(including File Explorer windows) and delete it manually."
+        ) from e
+    return final
+
+
+def unlock_file(
+    locked: str | os.PathLike,
+    password: str,
+    dest_parent: str | os.PathLike | None = None,
+    keep_locked: bool = False,
+) -> Path:
+    """Restore the folder stored in a .locked file. Returns the restored folder's path.
+
+    Never overwrites an existing folder. On any error the .locked file is untouched.
+    """
+    locked = Path(os.path.abspath(locked))
+    if not locked.is_file():
+        raise ValueError(f"Not a file: {locked}")
+    parent = Path(os.path.abspath(dest_parent)) if dest_parent else locked.parent
+    if not parent.is_dir():
+        raise ValueError(f"Not a folder: {parent}")
+
+    tmpdir = Path(tempfile.mkdtemp(dir=parent, prefix=".cloak-unlock-"))
+    try:
+        with open(locked, "rb") as f:
+            top = unpack_folder(DecryptingReader(f, password), tmpdir)
+        if top in (".", "..") or Path(top).name != top:
+            raise UnsafeArchive(f"Bad folder name in archive: {top!r}")
+        target = parent / top
+        if os.path.lexists(target):
+            raise TargetExists(f"'{top}' already exists in {parent}")
+        os.rename(tmpdir / top, target)
+    except BaseException:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        raise
+    shutil.rmtree(tmpdir, ignore_errors=True)  # the (now empty) temp directory
+
+    if not keep_locked:
+        try:
+            locked.unlink()
+        except OSError as e:
+            raise PartialDelete(
+                f"Your folder was restored to '{target}', but the .locked file "
+                f"could not be deleted ({e})."
+            ) from e
+    return target
