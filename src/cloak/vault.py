@@ -1,19 +1,27 @@
 """High-level lock / unlock: the safe pipeline around archive + stream."""
 
 import os
+import secrets
 import shutil
 import stat
 import sys
 import tarfile
 import tempfile
+import time
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
-from .archive import UnsafeArchive, pack_folder, unpack_folder
-from .cipher import CloakError, NotACloakFile, WrongPasswordOrCorrupted
+from .archive import UnsafeArchive, check_portable_names, pack_folder, unpack_folder
+from .errors import CloakError, NotACloakFile, WrongPasswordOrCorrupted
 from .kdf import DEFAULT_PARAMS, KdfParams
 from .stream import DEFAULT_CHUNK_SIZE, DecryptingReader, EncryptingWriter
 
 LOCKED_SUFFIX = ".locked"
+
+# progress(phase, done, total): phase is "encrypting", "verifying" or "decrypting";
+# done/total are bytes. The callback may raise Cancelled to stop safely: nothing is
+# deleted until after the last phase that reports progress.
+ProgressFn = Callable[[str, int, int], None]
 
 
 class UnsafeFolder(CloakError):
@@ -34,6 +42,47 @@ class VerificationFailed(CloakError):
 
 class PartialDelete(CloakError):
     """The operation succeeded, but the leftover file or folder could not be deleted."""
+
+
+# ---------- progress plumbing ----------
+
+class _Meter:
+    """Counts bytes and calls `progress` at most ~20 times per second."""
+
+    def __init__(self, phase: str, total: int, progress: ProgressFn | None):
+        self._phase, self._total, self._progress = phase, max(total, 1), progress
+        self._done = 0
+        self._last = 0.0
+        if progress:
+            progress(phase, 0, self._total)
+
+    def advance(self, n: int) -> None:
+        self._done += n
+        if self._progress is None:
+            return
+        now = time.monotonic()
+        if now - self._last >= 0.05 or self._done >= self._total:
+            self._last = now
+            self._progress(self._phase, min(self._done, self._total), self._total)
+
+
+class _CountingWriter:
+    def __init__(self, inner, meter: _Meter):
+        self._inner, self._meter = inner, meter
+
+    def write(self, data) -> int:
+        self._meter.advance(len(data))
+        return self._inner.write(data)
+
+
+class _CountingReader:
+    def __init__(self, inner, meter: _Meter):
+        self._inner, self._meter = inner, meter
+
+    def read(self, n: int = -1) -> bytes:
+        data = self._inner.read(n)
+        self._meter.advance(len(data))
+        return data
 
 
 # ---------- helpers ----------
@@ -95,12 +144,28 @@ def _check_space(parent: Path, expected: dict[str, int | None]) -> None:
         )
 
 
-def _verify(path: Path, password: str, expected: dict[str, int | None]) -> None:
+def _check_space_to_unlock(parent: Path, locked_size: int) -> None:
+    """The restored files can never be bigger than the encrypted file, plus a margin."""
+    needed = locked_size + (16 << 20)
+    free = _free_space(parent)
+    if free < needed:
+        raise InsufficientSpace(
+            f"Need about {needed >> 20} MB free in {parent}, only {free >> 20} MB available"
+        )
+
+
+def _verify(
+    path: Path,
+    password: str,
+    expected: dict[str, int | None],
+    progress: ProgressFn | None = None,
+) -> None:
     """Decrypt the finished file from scratch and check it matches the manifest."""
     found: dict[str, int | None] = {}
     try:
         with open(path, "rb") as f:
-            reader = DecryptingReader(f, password)
+            meter = _Meter("verifying", path.stat().st_size, progress)
+            reader = DecryptingReader(_CountingReader(f, meter), password)
             with tarfile.open(fileobj=reader, mode="r|") as tar:
                 for member in tar:
                     parts = PurePosixPath(member.name).parts
@@ -141,11 +206,20 @@ def lock_folder(
     password: str,
     params: KdfParams = DEFAULT_PARAMS,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
+    *,
+    progress: ProgressFn | None = None,
+    anonymous: bool = False,
+    portable_names: bool = True,
 ) -> Path:
     """Lock `folder` into `<folder>.locked` next to it, then delete the original.
 
     The original is deleted only after the encrypted copy has been written,
     flushed to disk, read back and verified. Returns the path of the .locked file.
+
+    anonymous=True names the output `locked-<random>.locked` so the file name does not
+    reveal the folder name (the real name is stored inside, encrypted, and restored on
+    unlock). portable_names=True refuses names Windows cannot create.
+    `progress` may raise Cancelled at any point before the original is deleted.
     """
     if not password:
         raise ValueError("Password must not be empty")
@@ -154,11 +228,19 @@ def lock_folder(
         raise ValueError(f"Not a folder: {root}")
     _check_safe_to_lock(root)
 
-    final = root.with_name(root.name + LOCKED_SUFFIX)
-    if os.path.lexists(final):
-        raise TargetExists(f"{final.name} already exists")
+    if anonymous:
+        while True:
+            final = root.with_name(f"locked-{secrets.token_hex(4)}{LOCKED_SUFFIX}")
+            if not os.path.lexists(final):
+                break
+    else:
+        final = root.with_name(root.name + LOCKED_SUFFIX)
+        if os.path.lexists(final):
+            raise TargetExists(f"{final.name} already exists")
 
     expected = _manifest(root)
+    if portable_names:
+        check_portable_names(rel for rel in expected if rel)
     _check_space(root.parent, expected)
 
     fd, tmp_name = tempfile.mkstemp(dir=root.parent, prefix=".cloak-", suffix=".tmp")
@@ -166,10 +248,11 @@ def lock_folder(
     try:
         with os.fdopen(fd, "wb") as f:
             with EncryptingWriter(f, password, params, chunk_size) as writer:
-                pack_folder(root, writer)
+                total = sum(s or 0 for s in expected.values()) + 1024 * len(expected)
+                pack_folder(root, _CountingWriter(writer, _Meter("encrypting", total, progress)))
             f.flush()
             os.fsync(f.fileno())
-        _verify(tmp, password, expected)
+        _verify(tmp, password, expected, progress)
         if os.path.lexists(final):
             raise TargetExists(f"{final.name} already exists")
         os.replace(tmp, final)
@@ -193,10 +276,13 @@ def unlock_file(
     password: str,
     dest_parent: str | os.PathLike | None = None,
     keep_locked: bool = False,
+    *,
+    progress: ProgressFn | None = None,
 ) -> Path:
     """Restore the folder stored in a .locked file. Returns the restored folder's path.
 
-    Never overwrites an existing folder. On any error the .locked file is untouched.
+    Never overwrites an existing folder. On any error (or cancellation) the .locked
+    file is untouched and nothing is left behind.
     """
     locked = Path(os.path.abspath(locked))
     if not locked.is_file():
@@ -205,10 +291,13 @@ def unlock_file(
     if not parent.is_dir():
         raise ValueError(f"Not a folder: {parent}")
 
+    _check_space_to_unlock(parent, locked.stat().st_size)
+
     tmpdir = Path(tempfile.mkdtemp(dir=parent, prefix=".cloak-unlock-"))
     try:
         with open(locked, "rb") as f:
-            top = unpack_folder(DecryptingReader(f, password), tmpdir)
+            meter = _Meter("decrypting", locked.stat().st_size, progress)
+            top = unpack_folder(DecryptingReader(_CountingReader(f, meter), password), tmpdir)
         if top in (".", "..") or Path(top).name != top:
             raise UnsafeArchive(f"Bad folder name in archive: {top!r}")
         target = parent / top

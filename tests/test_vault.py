@@ -133,7 +133,7 @@ def test_failure_while_packing_keeps_original(tmp_path, folder, monkeypatch):
 
 
 def test_failed_verification_keeps_original(tmp_path, folder, monkeypatch):
-    def bad(path, password, expected):
+    def bad(path, password, expected, progress=None):
         raise VerificationFailed("nope")
 
     monkeypatch.setattr(vault, "_verify", bad)

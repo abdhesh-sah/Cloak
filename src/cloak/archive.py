@@ -5,7 +5,7 @@ import tarfile
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
-from .cipher import CloakError
+from .errors import CloakError
 from .stream import DecryptingReader
 
 
@@ -19,6 +19,41 @@ class UnsupportedFolder(CloakError):
 
 def _raise(err: OSError) -> None:
     raise err
+
+
+# Names Windows cannot create. A folder locked on Linux/macOS with such a name could
+# not be unlocked on Windows, so we refuse early with a clear message.
+_WIN_RESERVED = {"CON", "PRN", "AUX", "NUL",
+                 *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+_WIN_BAD_CHARS = set('<>:"\\|?*')
+
+
+def portability_problem(name: str) -> str | None:
+    """Why a single file/folder name would not work on Windows, or None if it is fine."""
+    if any(ch in _WIN_BAD_CHARS or ord(ch) < 32 for ch in name):
+        return "contains a character Windows does not allow"
+    if name.endswith((" ", ".")):
+        return "ends with a space or a dot"
+    if name.split(".")[0].rstrip(" ").upper() in _WIN_RESERVED:
+        return "is a reserved Windows device name"
+    return None
+
+
+def check_portable_names(relative_paths) -> None:
+    """Raise UnsupportedFolder if any path component would not work on Windows."""
+    problems = []
+    for rel in relative_paths:
+        for part in PurePosixPath(rel).parts:
+            why = portability_problem(part)
+            if why:
+                problems.append(f"{rel!r} {why}")
+                break
+    if problems:
+        shown = "; ".join(problems[:3]) + (f" (and {len(problems) - 3} more)" if len(problems) > 3 else "")
+        raise UnsupportedFolder(
+            f"Some names would not work on Windows: {shown}. "
+            "Rename them, or allow non-portable names if you will only unlock on this system."
+        )
 
 
 def _reject_link(path: Path) -> None:
@@ -58,7 +93,7 @@ def unpack_folder(src: DecryptingReader, dest_dir: str | os.PathLike) -> str:
 
     Returns the name of the single top-level folder that was created inside it.
     Files are written as they are decrypted, so on ANY error the caller must
-    throw `dest_dir` away (Step 6 does this with a temp folder).
+    throw `dest_dir` away (vault.unlock_file does this with a temp folder).
     """
     dest = Path(dest_dir)
     if not dest.is_dir():

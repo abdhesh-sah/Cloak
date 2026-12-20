@@ -80,3 +80,18 @@ def test_second_attempt_succeeds(tmp_path, folder, monkeypatch):
 def test_missing_paths_give_clean_errors(tmp_path):
     assert cli.main(["lock", str(tmp_path / "nope"), "--yes"]) == 1
     assert cli.main(["unlock", str(tmp_path / "nope.locked")]) == 1
+
+def test_anonymous_flag_hides_folder_name(tmp_path, folder, monkeypatch):
+    answers(monkeypatch, GOOD, GOOD)
+    assert cli.main(["lock", str(folder), "--yes", "--anonymous"]) == 0
+    (locked,) = list(tmp_path.iterdir())
+    assert "Docs" not in locked.name and locked.suffix == ".locked"
+
+
+def test_third_wrong_password_ends_with_a_friendly_message(tmp_path, folder, monkeypatch, capsys):
+    answers(monkeypatch, GOOD, GOOD)
+    assert cli.main(["lock", str(folder), "--yes"]) == 0
+    answers(monkeypatch, "wrong-1", "wrong-2", "wrong-3")
+    assert cli.main(["unlock", str(tmp_path / "Docs.locked")]) == 1
+    assert "No attempts left" in capsys.readouterr().err
+    assert (tmp_path / "Docs.locked").exists()

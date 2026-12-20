@@ -1,125 +1,113 @@
 # Cloak
 
-Cloak is a Windows-focused Python tool that encrypts a folder into a single
-`.locked` file and removes the original folder only after the encrypted copy
-has been verified.
+Lock a folder with a password. Cloak packs the folder into a single encrypted
+`<name>.locked` file, **verifies that it can be decrypted and matches the original**,
+and only then deletes the original folder.
 
-It uses:
+- **Encryption:** AES-256-GCM, in 1 MiB authenticated chunks (STREAM construction), so
+  huge folders never need to fit in memory and any reordering, duplication, truncation
+  or tampering is detected.
+- **Password hashing:** Argon2id (3 passes, 64 MiB, 4 lanes) with a fresh random salt for
+  every file. The settings are stored in the file header and authenticated.
+- **Interfaces:** command line (`cloak`), a small Tk GUI (`cloak-gui`) and an optional
+  Windows Explorer right-click entry.
 
-- AES-256-GCM for authenticated encryption
-- Argon2id for password-based key derivation
-- A streaming TAR archive, so folders do not need to be loaded into memory
-- A Tkinter GUI and command-line interface
+Requires Python 3.12+.
 
-## Requirements
+## Install
 
-- Windows
-- Python 3.12 or newer
-
-## Installation
-
-From the repository root:
-
-```powershell
-py -3.12 -m venv .venv
-.venv\Scripts\Activate.ps1
-python -m pip install -e .
+```
+pip install -e .
 ```
 
-This installs the `cloak` and `cloak-gui` commands.
+## Use
 
-## Command-line usage
-
-Lock a folder:
-
-```powershell
-cloak lock "C:\Users\me\Documents\Notes"
 ```
+cloak lock "C:\Users\me\Secret Photos"       # -> Secret Photos.locked (original removed after verification)
+cloak lock "Secret Photos" --anonymous        # -> locked-1a2b3c4d.locked (file name does not reveal the folder name)
+cloak unlock "Secret Photos.locked"           # restores the folder next to the file
+cloak unlock x.locked --dest D:\restore --keep-locked
 
-Cloak creates `Notes.locked` next to the folder, asks you to confirm, and asks
-for a new password twice. Passwords must contain at least 10 characters and
-must pass the built-in strength checks.
-
-To skip the confirmation prompt:
-
-```powershell
-cloak lock "C:\Users\me\Documents\Notes" --yes
-```
-
-Unlock a file:
-
-```powershell
-cloak unlock "C:\Users\me\Documents\Notes.locked"
-```
-
-By default, the restored folder is placed beside the `.locked` file and the
-`.locked` file is deleted after a successful unlock. Use these options when
-needed:
-
-```powershell
-cloak unlock "C:\path\Notes.locked" --dest "D:\Restored"
-cloak unlock "C:\path\Notes.locked" --keep-locked
-```
-
-Show command help:
-
-```powershell
-cloak --help
-cloak lock --help
-cloak unlock --help
-```
-
-## GUI
-
-Open the GUI:
-
-```powershell
-cloak-gui
-```
-
-The GUI also accepts lock and unlock operations directly:
-
-```powershell
-cloak-gui lock "C:\Users\me\Documents\Notes"
-cloak-gui unlock "C:\Users\me\Documents\Notes.locked"
-```
-
-## Windows Explorer integration
-
-Install the per-user Explorer integration:
-
-```powershell
-cloak install-shell
-```
-
-This adds a **Lock with Cloak** right-click action for folders and associates
-`.locked` files with the Cloak GUI. No administrator privileges are required.
-Remove the integration with:
-
-```powershell
+cloak install-shell                           # Windows: right-click "Lock with Cloak", double-click .locked to unlock
 cloak uninstall-shell
+cloak-gui                                     # graphical version (progress bar and Cancel button included)
 ```
 
-## Safety and limitations
+Passwords must be at least 12 characters and not obviously weak (common words, keyboard
+runs, repeated patterns, or common passwords disguised with digits and symbols).
+**Four or more random words** make an excellent password.
+**If you forget the password, the data cannot be recovered. By anyone. Ever.**
 
-- If you forget the password, the contents cannot be recovered.
-- The wrong-password and damaged-file errors are intentionally indistinguishable.
-- The original folder is deleted only after the `.locked` file is written,
-  flushed, read back, and verified.
-- Symlinks and junctions are not supported. Cloak refuses to lock a whole drive,
-  system folders, the Windows user profile, or a folder containing the current
-  working directory or running executable.
-- An existing `<folder>.locked` file or restored target folder is never
-  overwritten.
-- Cloak encrypts file contents and folder structure, but a password alone cannot
-  protect against malware, physical access to an unlocked system, or loss of the
-  `.locked` file.
+## Safety guarantees
+
+- The original is deleted only after the encrypted file is written, flushed to disk,
+  decrypted again from scratch and compared with the original's file list and sizes.
+- Cancelling (GUI button, Ctrl+C) at any time before that point leaves the original
+  untouched and removes the temporary file.
+- Unlocking extracts into a temporary directory, authenticates the *entire* file, and
+  only then moves the folder into place. A wrong password or damaged file leaves the
+  `.locked` file untouched and no partial output behind.
+- Nothing is ever overwritten. Existing targets abort the operation.
+- Links/junctions, drive roots, system folders, your profile folder and the folder the
+  program is running from are refused. Free disk space is checked before locking and
+  before unlocking.
+- Archives are extracted with Python's strict `data` tar filter (no `..`, absolute paths
+  or dangerous links) and must contain exactly one top-level folder.
+- Names that Windows cannot create (`CON`, `a:b`, trailing dots...) are refused at lock
+  time, so a folder you lock on Linux can still be unlocked on Windows. Use
+  `--allow-nonportable-names` if you will only ever unlock on the same system.
+
+## Threat model: what Cloak does and does not protect against
+
+**Protects against**
+
+- Someone who gets the `.locked` file (stolen laptop or drive, cloud backup leak, shared
+  USB stick) and tries to read or modify it without the password.
+- Offline password guessing, made expensive by Argon2id (but see "weak passwords").
+- Silent corruption or tampering: any change to the file is detected on unlock.
+
+**Does not protect against**
+
+- **Weak or reused passwords.** The password is the only secret. Cloak rejects obviously
+  weak ones, but cannot make a guessable password strong.
+- **Malware or someone watching you** while the folder is unlocked, or while you type
+  the password (keyloggers, screen capture).
+- **Leftover plaintext.** Deleting the original folder is an ordinary delete, *not a
+  secure wipe*. On SSDs, journaling file systems, snapshots, cloud-synced folders
+  (OneDrive, Dropbox), the Recycle Bin or backups, old copies of the original data may
+  still exist. If that matters, lock folders that were never synced or backed up, and use
+  full-disk encryption (BitLocker, FileVault, LUKS) as well.
+- **Metadata.** The file size roughly reveals how much data is inside, and the
+  `.locked` file name reveals the folder name unless you use `--anonymous` / "Hide the
+  folder name". Names and sizes of the files *inside* are encrypted.
+- **Forgotten passwords.** There is no recovery mechanism or backdoor.
+
+Cloak has not had an independent security audit. The construction follows well-known
+patterns, but please get an external review before relying on it for highly sensitive data.
+
+## File format (v2)
+
+```
+header (44 bytes): "CLOK" | version=2 | time_cost | memory_kib | parallelism | salt(16) | nonce_prefix(7) | chunk_size
+then chunks:       AES-256-GCM(chunk) + 16-byte tag, nonce = nonce_prefix | chunk_index(4) | final_flag(1)
+```
+
+The header is authenticated as associated data in every chunk; the final chunk carries
+the `final` flag, so truncation and extension are detected. (`cipher.py` contains an older
+single-blob format, v1, kept only for small in-memory payloads.)
 
 ## Development
 
-Run the test suite:
-
-```powershell
-python -m pip install -r requirements.txt
+```
+pip install -e ".[dev]"
+python -m pyflakes src tests
 python -m pytest
 ```
+
+Tests for Windows-only code (`winshell`) are skipped on other systems; CI runs the
+suite on Windows, Linux and macOS. `examples/` has small demo and benchmark scripts
+(run them from the repository root).
+
+## License
+
+No license has been chosen yet. Add a `LICENSE` file before publishing.

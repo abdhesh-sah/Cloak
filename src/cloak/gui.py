@@ -1,85 +1,26 @@
-"""Tkinter GUI: password dialogs and a progress window.
+"""Tkinter GUI: password dialogs and a progress window with a Cancel button.
 
 Usage:  cloak-gui                      (home screen)
-        cloak-gui lock <folder>        (what the right-click menu will call)
+        cloak-gui lock <folder>        (what the right-click menu calls)
         cloak-gui unlock <file>
+
+All logic that does not need widgets lives in uilogic.py (unit-tested without Tk).
 """
 
 import os
-import queue
 import sys
-import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from .cipher import CloakError, NotACloakFile, WrongPasswordOrCorrupted
-from .policy import check_password_strength
-from .vault import (
-    InsufficientSpace,
-    PartialDelete,
-    TargetExists,
-    UnsafeFolder,
-    VerificationFailed,
-    lock_folder,
-    unlock_file,
-)
+from .errors import Cancelled, WrongPasswordOrCorrupted
+from .uilogic import BackgroundTask, ProgressState, describe_error, lock_form_state
+from .vault import PartialDelete, lock_folder, unlock_file
+
+__all__ = ["App", "BackgroundTask", "describe_error", "main"]
 
 HEADING = ("Segoe UI", 12, "bold")
 ERROR_COLOR = "#b00020"
-
-
-# ---------- logic without any widgets (unit-tested) ----------
-
-def describe_error(exc: BaseException) -> tuple[str, str]:
-    """Turn an exception into a (title, message) a non-programmer can act on."""
-    if isinstance(exc, WrongPasswordOrCorrupted):
-        return "Wrong password", "Wrong password, or the file is damaged. Check Caps Lock and try again."
-    if isinstance(exc, NotACloakFile):
-        return "Not a Cloak file", "This file is not a valid Cloak file, or it is damaged."
-    if isinstance(exc, TargetExists):
-        return "Already exists", f"{exc}. Move or rename it, then try again. Nothing was changed."
-    if isinstance(exc, UnsafeFolder):
-        return "This folder cannot be locked", f"{exc}."
-    if isinstance(exc, InsufficientSpace):
-        return "Not enough disk space", f"{exc}. Nothing was changed."
-    if isinstance(exc, VerificationFailed):
-        return "Locking failed", f"{exc}\n\nYour original folder was NOT deleted."
-    if isinstance(exc, PartialDelete):
-        return "Done, but cleanup is needed", str(exc)
-    if isinstance(exc, PermissionError):
-        return "Access denied", (
-            "A file or folder is protected or in use. Close any program using it "
-            "(including File Explorer windows) and try again."
-        )
-    if isinstance(exc, CloakError):
-        return "Cloak could not finish", str(exc)
-    return "Unexpected error", f"{type(exc).__name__}: {exc}"
-
-
-class BackgroundTask:
-    """Run fn() on a worker thread. The UI thread polls for the result."""
-
-    def __init__(self, fn):
-        self._fn = fn
-        self._queue: queue.Queue = queue.Queue()
-        self._thread = threading.Thread(target=self._run)  # not a daemon: it must finish
-
-    def _run(self) -> None:
-        try:
-            self._queue.put(("ok", self._fn()))
-        except Exception as exc:  # noqa: BLE001 - everything is reported to the UI
-            self._queue.put(("error", exc))
-
-    def start(self) -> None:
-        self._thread.start()
-
-    def poll(self):
-        """Return None while running, then ("ok", value) or ("error", exception)."""
-        try:
-            return self._queue.get_nowait()
-        except queue.Empty:
-            return None
 
 
 # ---------- the windows ----------
@@ -141,7 +82,7 @@ class App(tk.Tk):
         if self._busy:
             messagebox.showinfo(
                 "Please wait",
-                "Cloak is still working. Closing now could leave temporary files behind.",
+                "Cloak is still working. Use the Cancel button to stop safely.",
                 parent=self,
             )
             return
@@ -187,6 +128,7 @@ class App(tk.Tk):
         self.title("Cloak - Lock folder")
         self._pw, self._pw2 = tk.StringVar(), tk.StringVar()
         self._show, self._understood, self._msg = tk.BooleanVar(), tk.BooleanVar(), tk.StringVar()
+        self._anon = tk.BooleanVar()
 
         ttk.Label(f, text=f"Lock “{self._target.name}”", font=HEADING).pack(anchor="w", pady=(0, 10))
         ttk.Label(f, text="Password").pack(anchor="w")
@@ -198,6 +140,8 @@ class App(tk.Tk):
         self._entries = [e1, e2]
         ttk.Checkbutton(f, text="Show password", variable=self._show,
                         command=self._toggle_show).pack(anchor="w", pady=(6, 0))
+        ttk.Checkbutton(f, text="Hide the folder name (use a random file name)",
+                        variable=self._anon).pack(anchor="w")
         ttk.Label(f, textvariable=self._msg, wraplength=360,
                   foreground=ERROR_COLOR).pack(anchor="w", pady=(6, 0))
         ttk.Checkbutton(f, text="I understand a forgotten password cannot be recovered",
@@ -217,32 +161,26 @@ class App(tk.Tk):
         e1.focus_set()
 
     def _validate(self) -> None:
-        pw, repeat = self._pw.get(), self._pw2.get()
-        problem = check_password_strength(pw) if pw else None
-        if not pw:
-            message = "Tip: four or more random words make a strong password."
-        elif problem:
-            message = problem
-        elif repeat and repeat != pw:
-            message = "Passwords do not match."
-        else:
-            message = ""
+        message, ok = lock_form_state(self._pw.get(), self._pw2.get(), self._understood.get())
         self._msg.set(message)
-        ok = bool(pw) and problem is None and pw == repeat and self._understood.get()
         self._go.configure(state="normal" if ok else "disabled")
 
     def _start_lock(self) -> None:
-        target, password = self._target, self._pw.get()
+        target, password, anonymous = self._target, self._pw.get(), self._anon.get()
         self._begin(
             f"Locking “{target.name}”…",
             "Encrypting and verifying. Please keep this window open.",
-            lambda: lock_folder(target, password),
+            lambda progress: lock_folder(target, password, progress=progress, anonymous=anonymous),
             self._after_lock,
         )
 
     def _after_lock(self, status: str, value) -> None:
         if status == "ok":
             messagebox.showinfo("Locked", f"Your folder is locked:\n{value}", parent=self)
+            self.destroy()
+            return
+        if isinstance(value, Cancelled):
+            messagebox.showinfo("Cancelled", "Cancelled. Nothing was changed.", parent=self)
             self.destroy()
             return
         title, message = describe_error(value)
@@ -288,13 +226,16 @@ class App(tk.Tk):
         self._begin(
             f"Unlocking “{target.name}”…",
             "Decrypting and verifying. Please keep this window open.",
-            lambda: unlock_file(target, password, keep_locked=keep),
+            lambda progress: unlock_file(target, password, keep_locked=keep, progress=progress),
             self._after_unlock,
         )
 
     def _after_unlock(self, status: str, value) -> None:
         if status == "ok":
             _open_in_explorer(value)
+            self.destroy()
+            return
+        if isinstance(value, Cancelled):
             self.destroy()
             return
         title, message = describe_error(value)
@@ -308,23 +249,36 @@ class App(tk.Tk):
     # --- busy ---
 
     def _begin(self, title: str, subtitle: str, fn, on_done) -> None:
+        """fn(progress) runs on a worker thread; progress() reports and honours Cancel."""
         f = self._swap()
         self._primary = None
         self._busy = True
+        self._progress = ProgressState()
+        self._status = tk.StringVar(value="Starting…")
         ttk.Label(f, text=title, font=HEADING).pack(anchor="w")
         ttk.Label(f, text=subtitle).pack(anchor="w", pady=(4, 12))
-        bar = ttk.Progressbar(f, mode="indeterminate", length=340)
-        bar.pack(fill="x")
-        bar.start(12)
+        self._bar = ttk.Progressbar(f, mode="determinate", maximum=1000, length=340)
+        self._bar.pack(fill="x")
+        ttk.Label(f, textvariable=self._status).pack(anchor="w", pady=(6, 10))
+        self._cancel_btn = ttk.Button(f, text="Cancel", command=self._request_cancel)
+        self._cancel_btn.pack(anchor="e")
         self._center()
 
-        self._task = BackgroundTask(fn)
+        progress = self._progress.callback
+        self._task = BackgroundTask(lambda: fn(progress))
         self._task.start()
         self.after(100, lambda: self._poll(on_done))
+
+    def _request_cancel(self) -> None:
+        self._progress.request_cancel()
+        self._cancel_btn.configure(state="disabled", text="Cancelling…")
 
     def _poll(self, on_done) -> None:
         result = self._task.poll()
         if result is None:
+            text, fraction = self._progress.snapshot()
+            self._bar["value"] = int(fraction * 1000)
+            self._status.set(text)
             self.after(100, lambda: self._poll(on_done))
             return
         self._busy = False

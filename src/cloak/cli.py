@@ -5,7 +5,7 @@ import getpass
 import sys
 from pathlib import Path
 
-from .cipher import CloakError, WrongPasswordOrCorrupted
+from .errors import CloakError, WrongPasswordOrCorrupted
 from .policy import check_password_strength
 from .vault import PartialDelete, lock_folder, unlock_file
 
@@ -18,6 +18,24 @@ _input = input
 
 def _say(message: str) -> None:
     print(message, file=sys.stderr)
+
+
+def _progress_printer():
+    """A progress callback that draws one updating line, or None if stderr is not a terminal."""
+    if not sys.stderr.isatty():
+        return None
+    labels = {"encrypting": "Encrypting", "verifying": "Verifying", "decrypting": "Decrypting"}
+    state = {"phase": None}
+
+    def show(phase: str, done: int, total: int) -> None:
+        if phase != state["phase"] and state["phase"] is not None:
+            sys.stderr.write("\n")
+        state["phase"] = phase
+        pct = int(100 * done / total) if total else 0
+        sys.stderr.write(f"\r{labels.get(phase, phase)}... {pct:3d}%")
+        sys.stderr.flush()
+
+    return show
 
 
 def _new_password() -> str | None:
@@ -50,7 +68,17 @@ def _cmd_lock(args) -> int:
         _say("Too many failed attempts. Nothing was changed.")
         return 2
     _say("Locking (encrypting, then verifying the result)...")
-    locked = lock_folder(folder, password)
+    progress = _progress_printer()
+    try:
+        locked = lock_folder(
+            folder, password,
+            progress=progress,
+            anonymous=args.anonymous,
+            portable_names=not args.allow_nonportable_names,
+        )
+    finally:
+        if progress:
+            _say("")
     print(f"Locked: {locked}")
     return 0
 
@@ -62,16 +90,23 @@ def _cmd_unlock(args) -> int:
         return 1
     for attempt in range(1, MAX_ATTEMPTS + 1):
         password = _ask("Password: ")
+        progress = _progress_printer()
         try:
             target = unlock_file(
-                locked, password, dest_parent=args.dest, keep_locked=args.keep_locked
+                locked, password, dest_parent=args.dest, keep_locked=args.keep_locked,
+                progress=progress,
             )
         except WrongPasswordOrCorrupted:
+            if progress:
+                _say("")
             remaining = MAX_ATTEMPTS - attempt
             if remaining == 0:
-                raise
+                _say("Wrong password, or the file is damaged. No attempts left.")
+                return 1
             _say(f"Wrong password, or the file is damaged. {remaining} attempt(s) left.")
             continue
+        if progress:
+            _say("")
         print(f"Unlocked: {target}")
         return 0
     return 1  # not reached
@@ -81,6 +116,10 @@ def _cmd_install_shell(args) -> int:
     from . import winshell
     winshell.install()
     print("Installed: right-click a folder -> 'Lock with Cloak'; double-click a .locked file to unlock it.")
+    _say(f"The menu runs: {winshell.default_launcher()}")
+    if sys.prefix != sys.base_prefix:
+        _say("This is tied to the current virtual environment. If you move or delete it, "
+             "run 'cloak install-shell' again from the new location.")
     _say("On Windows 11 the entry is under 'Show more options' (or press Shift+F10 on the folder).")
     return 0
 
@@ -99,6 +138,10 @@ def main(argv: list[str] | None = None) -> int:
     lock = sub.add_parser("lock", help="encrypt a folder into <folder>.locked")
     lock.add_argument("folder")
     lock.add_argument("--yes", action="store_true", help="skip the confirmation question")
+    lock.add_argument("--anonymous", action="store_true",
+                      help="use a random file name so it does not reveal the folder name")
+    lock.add_argument("--allow-nonportable-names", action="store_true",
+                      help="allow file names that Windows cannot create (only unlock on this system)")
 
     unlock = sub.add_parser("unlock", help="restore a folder from a .locked file")
     unlock.add_argument("file")

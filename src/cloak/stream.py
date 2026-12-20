@@ -15,19 +15,21 @@ from typing import BinaryIO
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from .cipher import (
+from .errors import CloakError, NotACloakFile, WrongPasswordOrCorrupted
+from .kdf import (
+    DEFAULT_PARAMS,
     MAX_MEMORY_KIB,
     MAX_PARALLELISM,
     MAX_TIME_COST,
-    TAG_LEN,
-    CloakError,
-    NotACloakFile,
-    WrongPasswordOrCorrupted,
+    SALT_LEN,
+    KdfParams,
+    derive_key,
+    new_salt,
 )
-from .kdf import DEFAULT_PARAMS, SALT_LEN, KdfParams, derive_key, new_salt
 
 MAGIC = b"CLOK"
 VERSION = 2
+TAG_LEN = 16
 PREFIX_LEN = 7
 DEFAULT_CHUNK_SIZE = 1 << 20     # 1 MiB
 MAX_CHUNK_SIZE = 64 << 20        # 64 MiB: the header is untrusted, cap what we allocate

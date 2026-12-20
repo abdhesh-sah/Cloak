@@ -9,10 +9,15 @@ from argon2.low_level import Type, hash_secret_raw
 SALT_LEN = 16   # bytes
 KEY_LEN = 32    # bytes = 256 bits, what AES-256 needs
 
+# Limits on KDF settings read from a file (the file is untrusted).
+MAX_TIME_COST = 20
+MAX_MEMORY_KIB = 1 << 20   # 1 GiB
+MAX_PARALLELISM = 16
+
 
 @dataclass(frozen=True)
 class KdfParams:
-    """Argon2id cost settings. These will be stored in the file header later."""
+    """Argon2id cost settings. They are stored (authenticated) in every file header."""
     time_cost: int = 3          # number of passes
     memory_kib: int = 65536     # 64 MiB of RAM per guess
     parallelism: int = 4        # threads

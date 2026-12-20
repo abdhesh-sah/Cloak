@@ -1,4 +1,8 @@
-"""Authenticated encryption of a byte string with a password (AES-256-GCM)."""
+"""LEGACY single-blob format (v1): encrypt/decrypt a whole byte string in memory.
+
+Folder locking uses the streaming format in stream.py (v2). This module is kept
+for small payloads and for backwards-compatible imports of the names below.
+"""
 
 import os
 import struct
@@ -6,7 +10,17 @@ import struct
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from .kdf import DEFAULT_PARAMS, SALT_LEN, KdfParams, derive_key, new_salt
+from .errors import CloakError, NotACloakFile, WrongPasswordOrCorrupted
+from .kdf import (
+    DEFAULT_PARAMS,
+    MAX_MEMORY_KIB,
+    MAX_PARALLELISM,
+    MAX_TIME_COST,
+    SALT_LEN,
+    KdfParams,
+    derive_key,
+    new_salt,
+)
 
 MAGIC = b"CLOK"
 VERSION = 1
@@ -16,23 +30,6 @@ TAG_LEN = 16
 # magic, version, time_cost, memory_kib, parallelism, salt, nonce  (big-endian, no padding)
 _HEADER = struct.Struct(f">4sBIII{SALT_LEN}s{NONCE_LEN}s")
 HEADER_LEN = _HEADER.size  # 45
-
-# Limits on KDF settings read from a file (the file is untrusted).
-MAX_TIME_COST = 20
-MAX_MEMORY_KIB = 1 << 20   # 1 GiB
-MAX_PARALLELISM = 16
-
-
-class CloakError(Exception):
-    """Base class for all errors from this package."""
-
-
-class NotACloakFile(CloakError):
-    """The data is not a valid Cloak blob."""
-
-
-class WrongPasswordOrCorrupted(CloakError):
-    """Authentication failed: wrong password, or the data was modified."""
 
 
 def encrypt(plaintext: bytes, password: str, params: KdfParams = DEFAULT_PARAMS) -> bytes:
@@ -68,3 +65,9 @@ def decrypt(blob: bytes, password: str) -> bytes:
         return AESGCM(key).decrypt(nonce, blob[HEADER_LEN:], header)
     except InvalidTag:
         raise WrongPasswordOrCorrupted("Wrong password, or the file was modified") from None
+
+
+__all__ = [
+    "CloakError", "NotACloakFile", "WrongPasswordOrCorrupted", "MAX_TIME_COST",
+    "MAX_MEMORY_KIB", "MAX_PARALLELISM", "TAG_LEN", "encrypt", "decrypt",
+]

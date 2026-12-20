@@ -27,6 +27,9 @@ htmlcov/
 /demo_out/
 /big.bin
 /big.out
+*.cloak-*
+.cloak-*
+/sandbox*/
 
 # Operating system files
 .DS_Store

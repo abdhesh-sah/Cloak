@@ -8,7 +8,7 @@ import ctypes
 import sys
 from pathlib import Path
 
-from .cipher import CloakError
+from .errors import CloakError
 
 if sys.platform == "win32":
     import winreg
@@ -28,7 +28,7 @@ class ShellError(CloakError):
 
 def default_launcher() -> str:
     """The command prefix Explorer should run (quoted, ready to append arguments to)."""
-    if getattr(sys, "frozen", False):          # packaged .exe (Step 10)
+    if getattr(sys, "frozen", False):          # packaged .exe
         return f'"{sys.executable}"'
     pythonw = Path(sys.executable).with_name("pythonw.exe")   # no console window
     exe = pythonw if pythonw.exists() else Path(sys.executable)
