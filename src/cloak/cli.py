@@ -77,6 +77,21 @@ def _cmd_unlock(args) -> int:
     return 1  # not reached
 
 
+def _cmd_install_shell(args) -> int:
+    from . import winshell
+    winshell.install()
+    print("Installed: right-click a folder -> 'Lock with Cloak'; double-click a .locked file to unlock it.")
+    _say("On Windows 11 the entry is under 'Show more options' (or press Shift+F10 on the folder).")
+    return 0
+
+
+def _cmd_uninstall_shell(args) -> int:
+    from . import winshell
+    winshell.uninstall()
+    print("Removed the Explorer integration.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="cloak", description="Lock folders with a password.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -91,9 +106,20 @@ def main(argv: list[str] | None = None) -> int:
     unlock.add_argument("--keep-locked", action="store_true",
                         help="do not delete the .locked file afterwards")
 
+    sub.add_parser("install-shell",
+                   help="add 'Lock with Cloak' to the right-click menu and open .locked files with Cloak")
+    sub.add_parser("uninstall-shell", help="remove the Explorer integration")
+
+    handlers = {
+        "lock": _cmd_lock,
+        "unlock": _cmd_unlock,
+        "install-shell": _cmd_install_shell,
+        "uninstall-shell": _cmd_uninstall_shell,
+    }
+
     args = parser.parse_args(argv)
     try:
-        return _cmd_lock(args) if args.command == "lock" else _cmd_unlock(args)
+        return handlers[args.command](args)
     except PartialDelete as e:
         _say(f"Warning: {e}")
         return 3
