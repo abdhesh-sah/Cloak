@@ -3,8 +3,8 @@ import time
 
 import pytest
 
-from cloak.cipher import CloakError, NotACloakFile, WrongPasswordOrCorrupted
-from cloak.gui import BackgroundTask, describe_error
+from cloak.errors import CloakError, NotACloakFile, WrongPasswordOrCorrupted
+from cloak.uilogic import BackgroundTask, describe_error   # not cloak.gui: that needs Tk
 from cloak.vault import (
     InsufficientSpace, PartialDelete, TargetExists, UnsafeFolder, VerificationFailed,
 )

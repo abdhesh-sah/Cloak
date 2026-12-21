@@ -108,6 +108,24 @@ Tests for Windows-only code (`winshell`) are skipped on other systems; CI runs t
 suite on Windows, Linux and macOS. `examples/` has small demo and benchmark scripts
 (run them from the repository root).
 
+## Windows program (no Python needed)
+
+```
+pip install -e ".[build]"
+.\packaging\build.ps1                       # -> dist\Cloak\Cloak.exe (a folder: copy all of it)
+```
+
+Copy the whole `dist\Cloak` folder somewhere permanent (for example
+`%LOCALAPPDATA%\Programs\Cloak`), then run `Cloak.exe install-shell` from there to add the
+right-click entry and the `.locked` association. `Cloak.exe uninstall-shell` removes them.
+Run `uninstall-shell` before deleting or moving the folder.
+
+The exe is **not code-signed**, so Windows SmartScreen may warn on first run, and some
+antivirus products flag unsigned PyInstaller programs. When publishing a release, include the
+SHA-256 of the zip so people can verify what they downloaded.
+Unexpected crashes are written to `%LOCALAPPDATA%\Cloak\crash.log` (command word and
+traceback only: no file names, folder names or passwords).
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

@@ -107,3 +107,28 @@ def test_default_launcher_when_packaged(monkeypatch):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", r"C:\Apps\Cloak\cloak.exe")
     assert winshell.default_launcher() == r'"C:\Apps\Cloak\cloak.exe"'
+
+
+ICON = r'"C:\Apps\Cloak\Cloak.exe",0'
+
+
+def test_icon_is_optional_and_added_when_given():
+    assert "Icon" not in build_entries(LAUNCHER)[VERB_KEY]
+    entries = build_entries(LAUNCHER, icon=ICON)
+    assert entries[VERB_KEY]["Icon"] == ICON
+    assert entries[PROGID + r"\DefaultIcon"][""] == ICON
+
+
+def test_install_writes_the_icon(base):
+    winshell.install(LAUNCHER, base=base, notify=False, icon=ICON)
+    assert read(base, VERB_KEY, "Icon") == ICON
+    assert read(base, PROGID + r"\DefaultIcon") == ICON
+    winshell.uninstall(base=base, notify=False)
+    assert not exists(base, PROGID + r"\DefaultIcon")
+
+
+def test_default_icon_only_when_packaged(monkeypatch):
+    assert winshell.default_icon() is None
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", r"C:\Apps\Cloak\Cloak.exe")
+    assert winshell.default_icon() == ICON

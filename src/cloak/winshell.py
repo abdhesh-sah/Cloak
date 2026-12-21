@@ -35,9 +35,16 @@ def default_launcher() -> str:
     return f'"{exe}" -m cloak.gui'
 
 
-def build_entries(launcher: str) -> dict[str, dict[str, str]]:
+def default_icon() -> str | None:
+    """Icon for the menu entry and for .locked files: the packaged program's own icon."""
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}",0'
+    return None
+
+
+def build_entries(launcher: str, icon: str | None = None) -> dict[str, dict[str, str]]:
     """registry subkey -> {value name: value}. The name "" is the key's (Default) value."""
-    return {
+    entries = {
         VERB_KEY: {"": "Lock with Cloak", "MultiSelectModel": "Single"},
         VERB_KEY + r"\command": {"": f'{launcher} lock "%1"'},
         EXT: {"": PROGID},
@@ -46,6 +53,10 @@ def build_entries(launcher: str) -> dict[str, dict[str, str]]:
         PROGID + r"\shell\open": {"": "Unlock with Cloak"},
         PROGID + r"\shell\open\command": {"": f'{launcher} unlock "%1"'},
     }
+    if icon:
+        entries[VERB_KEY]["Icon"] = icon
+        entries[PROGID + r"\DefaultIcon"] = {"": icon}
+    return entries
 
 
 def _read_default(subkey: str) -> str | None:
@@ -79,16 +90,23 @@ def _notify_shell() -> None:
         pass
 
 
-def install(launcher: str | None = None, base: str = CLASSES, notify: bool = True) -> None:
+def install(
+    launcher: str | None = None,
+    base: str = CLASSES,
+    notify: bool = True,
+    icon: str | None = None,
+) -> None:
     if sys.platform != "win32":
         raise ShellError("Explorer integration only works on Windows")
-    launcher = launcher or default_launcher()
+    if launcher is None:
+        launcher = default_launcher()
+        icon = icon or default_icon()
     existing = _read_default(f"{base}\\{EXT}")
     if existing not in (None, "", PROGID):
         raise ShellError(
             f"The {EXT} extension is already registered to {existing!r}; not overwriting it."
         )
-    for subkey, values in build_entries(launcher).items():
+    for subkey, values in build_entries(launcher, icon).items():
         with winreg.CreateKeyEx(_HKCU, f"{base}\\{subkey}", 0, winreg.KEY_SET_VALUE) as key:
             for name, value in values.items():
                 winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)

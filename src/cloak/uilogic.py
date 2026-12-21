@@ -1,7 +1,10 @@
 """GUI logic that needs no widgets, so it can be unit-tested on any machine (no Tk)."""
 
+import os
 import queue
+import tempfile
 import threading
+from pathlib import Path
 
 from .errors import Cancelled, CloakError, NotACloakFile, WrongPasswordOrCorrupted
 from .policy import check_password_strength
@@ -58,6 +61,21 @@ def lock_form_state(password: str, repeat: str, understood: bool) -> tuple[str, 
         message = ""
     ok = bool(password) and problem is None and password == repeat and understood
     return message, ok
+
+
+def detach_from_folder() -> None:
+    """Move this process's working directory somewhere neutral.
+
+    Windows will not delete a folder that some process still has as its current
+    directory. Explorer can start us "inside" the folder being locked, which would
+    make deleting the original fail, so the GUI calls this before doing any work.
+    """
+    for candidate in (Path.home(), Path(tempfile.gettempdir())):
+        try:
+            os.chdir(candidate)
+            return
+        except OSError:
+            continue
 
 
 class ProgressState:

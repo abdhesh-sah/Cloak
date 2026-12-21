@@ -13,14 +13,27 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from .errors import Cancelled, WrongPasswordOrCorrupted
-from .uilogic import BackgroundTask, ProgressState, describe_error, lock_form_state
+from . import crashlog, winshell
+from .errors import Cancelled, CloakError, WrongPasswordOrCorrupted
+from .uilogic import (
+    BackgroundTask,
+    ProgressState,
+    describe_error,
+    detach_from_folder,
+    lock_form_state,
+)
 from .vault import PartialDelete, lock_folder, unlock_file
 
 __all__ = ["App", "BackgroundTask", "describe_error", "main"]
 
 HEADING = ("Segoe UI", 12, "bold")
 ERROR_COLOR = "#b00020"
+
+
+def _log_if_unexpected(exc: BaseException) -> None:
+    """Handled errors (wrong password, disk full, ...) are not bugs. Anything else is logged."""
+    if not isinstance(exc, (CloakError, PermissionError)):
+        crashlog.log_exception(type(exc), exc, exc.__traceback__)
 
 
 # ---------- the windows ----------
@@ -87,6 +100,19 @@ class App(tk.Tk):
             )
             return
         self.destroy()
+
+    def report_callback_exception(self, exc_type, exc, tb) -> None:
+        """Tk calls this when any callback raises. Log it and tell the user, instead of dying silently."""
+        path = crashlog.log_exception(exc_type, exc, tb)
+        where = f"\n\nDetails were saved to:\n{path}" if path else ""
+        try:
+            messagebox.showerror(
+                "Cloak hit a problem",
+                f"Something unexpected went wrong ({exc_type.__name__}).{where}",
+                parent=self,
+            )
+        finally:
+            self.destroy()
 
     def _toggle_show(self) -> None:
         char = "" if self._show.get() else "•"
@@ -183,6 +209,7 @@ class App(tk.Tk):
             messagebox.showinfo("Cancelled", "Cancelled. Nothing was changed.", parent=self)
             self.destroy()
             return
+        _log_if_unexpected(value)
         title, message = describe_error(value)
         show = messagebox.showwarning if isinstance(value, PartialDelete) else messagebox.showerror
         show(title, message, parent=self)
@@ -238,6 +265,7 @@ class App(tk.Tk):
         if isinstance(value, Cancelled):
             self.destroy()
             return
+        _log_if_unexpected(value)
         title, message = describe_error(value)
         if isinstance(value, WrongPasswordOrCorrupted):
             self._show_unlock_form(notice=message)       # stay open; try again
@@ -302,24 +330,66 @@ def _fatal(message: str) -> None:
     root.destroy()
 
 
-def main(argv: list[str] | None = None) -> int:
-    argv = sys.argv[1:] if argv is None else argv
+def _shell_command(which: str) -> int:
+    """`Cloak.exe install-shell` / `uninstall-shell`: works from the packaged exe (no console)."""
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        if which == "install-shell":
+            winshell.install()
+            messagebox.showinfo(
+                "Cloak",
+                "Installed.\n\nRight-click a folder and choose \u201cLock with Cloak\u201d "
+                "(on Windows 11: Show more options).\nDouble-click a .locked file to unlock it.\n\n"
+                "If you move or delete the Cloak program folder, run install-shell again.",
+                parent=root,
+            )
+        else:
+            winshell.uninstall()
+            messagebox.showinfo("Cloak", "The Explorer integration was removed.", parent=root)
+        return 0
+    except CloakError as e:
+        messagebox.showerror("Cloak", str(e), parent=root)
+        return 1
+    finally:
+        root.destroy()
+
+
+def _run(argv: list[str]) -> int:
+    if len(argv) == 1 and argv[0] in ("install-shell", "uninstall-shell"):
+        _enable_dpi_awareness()
+        return _shell_command(argv[0])
+
     mode, target = None, None
     if argv:
         if len(argv) != 2 or argv[0] not in ("lock", "unlock"):
-            _fatal("Usage: cloak-gui [lock <folder> | unlock <file>]")
+            _fatal("Usage: cloak-gui [lock <folder> | unlock <file> | install-shell | uninstall-shell]")
             return 2
-        mode, target = argv[0], Path(argv[1])
+        mode, target = argv[0], Path(os.path.abspath(argv[1]))
         if mode == "lock" and not target.is_dir():
             _fatal(f"Not a folder:\n{target}")
             return 1
         if mode == "unlock" and not target.is_file():
             _fatal(f"File not found:\n{target}")
             return 1
+        detach_from_folder()    # target is absolute by now, so this is safe
 
     _enable_dpi_awareness()
     App(mode, target).mainloop()
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    try:
+        return _run(argv)
+    except Exception:
+        path = crashlog.log_exception(*sys.exc_info())
+        try:
+            _fatal("Cloak could not start." + (f"\n\nDetails were saved to:\n{path}" if path else ""))
+        except Exception:
+            pass
+        return 1
 
 
 if __name__ == "__main__":
