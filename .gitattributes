@@ -1,0 +1,3 @@
+# never touch the bytes of binary fixtures and icons
+tests/data/*.locked binary
+*.ico binary
