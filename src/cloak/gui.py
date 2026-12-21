@@ -13,7 +13,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from . import crashlog, winshell
+from . import __version__, crashlog, winshell
 from .errors import Cancelled, CloakError, WrongPasswordOrCorrupted
 from .uilogic import (
     BackgroundTask,
@@ -48,7 +48,7 @@ def _open_in_explorer(path: Path) -> None:
 class App(tk.Tk):
     def __init__(self, mode: str | None, target: Path | None):
         super().__init__()
-        self.title("Cloak")
+        self.title(f"Cloak {__version__}")
         self.resizable(False, False)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.bind("<Return>", self._on_return)
@@ -57,6 +57,7 @@ class App(tk.Tk):
         self._frame: ttk.Frame | None = None
         self._primary: ttk.Button | None = None   # button that Enter should press
         self._busy = False
+        self._kept_original = False
         self._task: BackgroundTask | None = None
 
         if mode == "lock":
@@ -125,6 +126,7 @@ class App(tk.Tk):
         f = self._swap()
         self._primary = None
         ttk.Label(f, text="Cloak", font=("Segoe UI", 16, "bold")).pack(anchor="w")
+        ttk.Label(f, text=f"version {__version__}", foreground="#666666").pack(anchor="w")
         ttk.Label(f, text="Lock a folder with a password, or unlock one.").pack(
             anchor="w", pady=(4, 16)
         )
@@ -151,7 +153,7 @@ class App(tk.Tk):
 
     def _show_lock_form(self) -> None:
         f = self._swap()
-        self.title("Cloak - Lock folder")
+        self.title(f"Cloak {__version__} - Lock folder")
         self._pw, self._pw2 = tk.StringVar(), tk.StringVar()
         self._show, self._understood, self._msg = tk.BooleanVar(), tk.BooleanVar(), tk.StringVar()
         self._anon = tk.BooleanVar()
@@ -168,6 +170,9 @@ class App(tk.Tk):
                         command=self._toggle_show).pack(anchor="w", pady=(6, 0))
         ttk.Checkbutton(f, text="Hide the folder name (use a random file name)",
                         variable=self._anon).pack(anchor="w")
+        self._keep_orig = tk.BooleanVar()
+        ttk.Checkbutton(f, text="Keep the original folder (a safe test run: nothing is deleted)",
+                        variable=self._keep_orig).pack(anchor="w")
         ttk.Label(f, textvariable=self._msg, wraplength=360,
                   foreground=ERROR_COLOR).pack(anchor="w", pady=(6, 0))
         ttk.Checkbutton(f, text="I understand a forgotten password cannot be recovered",
@@ -193,16 +198,25 @@ class App(tk.Tk):
 
     def _start_lock(self) -> None:
         target, password, anonymous = self._target, self._pw.get(), self._anon.get()
+        keep_original = self._keep_orig.get()
+        self._kept_original = keep_original
         self._begin(
             f"Locking “{target.name}”…",
             "Encrypting and verifying. Please keep this window open.",
-            lambda progress: lock_folder(target, password, progress=progress, anonymous=anonymous),
+            lambda progress: lock_folder(
+                target, password, progress=progress, anonymous=anonymous, keep_original=keep_original
+            ),
             self._after_lock,
         )
 
     def _after_lock(self, status: str, value) -> None:
         if status == "ok":
-            messagebox.showinfo("Locked", f"Your folder is locked:\n{value}", parent=self)
+            kept = (
+                "\n\nYour original folder was kept. Delete it yourself once you have checked "
+                "the locked copy."
+                if self._kept_original else ""
+            )
+            messagebox.showinfo("Locked", f"Your folder is locked:\n{value}{kept}", parent=self)
             self.destroy()
             return
         if isinstance(value, Cancelled):
@@ -219,7 +233,7 @@ class App(tk.Tk):
 
     def _show_unlock_form(self, notice: str = "") -> None:
         f = self._swap()
-        self.title("Cloak - Unlock folder")
+        self.title(f"Cloak {__version__} - Unlock folder")
         self._pw, self._show, self._keep = tk.StringVar(), tk.BooleanVar(), tk.BooleanVar()
         self._msg = tk.StringVar(value=notice)
 

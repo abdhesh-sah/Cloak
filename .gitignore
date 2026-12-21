@@ -16,6 +16,9 @@ htmlcov/
 
 # Application output and temporary files
 *.locked
+# the golden compatibility fixture must be committed:
+!tests/data/*.locked
+/Cloak.spec
 *.tmp
 
 # Packaging
@@ -34,4 +37,3 @@ htmlcov/
 # Operating system files
 .DS_Store
 Thumbs.db
-/Cloak.spec

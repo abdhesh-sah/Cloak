@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cloak"
-version = "0.2.0"
+dynamic = ["version"]
 description = "Lock folders with a password (AES-256-GCM + Argon2id)"
 readme = "README.md"
 license = "MIT"
@@ -20,6 +20,9 @@ build = ["pyinstaller>=6.10", "pillow>=10"]
 cloak = "cloak.cli:main"
 [project.gui-scripts]
 cloak-gui = "cloak.gui:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "cloak.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]

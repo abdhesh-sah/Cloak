@@ -11,6 +11,8 @@ import time
 import traceback
 from pathlib import Path
 
+from . import __version__
+
 MAX_BYTES = 256 * 1024
 
 
@@ -31,7 +33,7 @@ def log_exception(exc_type, exc, tb, path: Path | None = None) -> Path | None:
             path.write_text("", encoding="utf-8")        # simple size cap: start over
         command = sys.argv[1:2]
         with open(path, "a", encoding="utf-8") as f:
-            f.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} command={command!r}\n")
+            f.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} cloak {__version__} command={command!r}\n")
             f.write("".join(traceback.format_exception(exc_type, exc, tb)))
         return path
     except OSError:

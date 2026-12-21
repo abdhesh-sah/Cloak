@@ -14,6 +14,9 @@ and only then deletes the original folder.
 
 Requires Python 3.12+.
 
+**First time?** Lock a throwaway folder with `--keep-original` (a checkbox in the GUI) so
+nothing is deleted until you have checked that the locked copy unlocks.
+
 ## Install
 
 ```
@@ -25,9 +28,11 @@ pip install -e .
 ```
 cloak lock "C:\Users\me\Secret Photos"       # -> Secret Photos.locked (original removed after verification)
 cloak lock "Secret Photos" --anonymous        # -> locked-1a2b3c4d.locked (file name does not reveal the folder name)
+cloak lock "Secret Photos" --keep-original    # safe first test run: nothing is deleted
 cloak unlock "Secret Photos.locked"           # restores the folder next to the file
 cloak unlock x.locked --dest D:\restore --keep-locked
 
+cloak --version
 cloak install-shell                           # Windows: right-click "Lock with Cloak", double-click .locked to unlock
 cloak uninstall-shell
 cloak-gui                                     # graphical version (progress bar and Cancel button included)
@@ -87,6 +92,8 @@ patterns, but please get an external review before relying on it for highly sens
 
 ## File format (v2)
 
+The full byte-level specification is in [FORMAT.md](FORMAT.md).
+
 ```
 header (44 bytes): "CLOK" | version=2 | time_cost | memory_kib | parallelism | salt(16) | nonce_prefix(7) | chunk_size
 then chunks:       AES-256-GCM(chunk) + 16-byte tag, nonce = nonce_prefix | chunk_index(4) | final_flag(1)
@@ -103,6 +110,10 @@ pip install -e ".[dev]"
 python -m pyflakes src tests
 python -m pytest
 ```
+
+`tests/test_golden.py` unlocks a committed file made by an earlier version. If it ever fails,
+you have broken compatibility with files people already have: fix the code (or bump the
+format version), never regenerate the fixture to make the test pass.
 
 Tests for Windows-only code (`winshell`) are skipped on other systems; CI runs the
 suite on Windows, Linux and macOS. `examples/` has small demo and benchmark scripts

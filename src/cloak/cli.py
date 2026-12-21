@@ -5,6 +5,7 @@ import getpass
 import sys
 from pathlib import Path
 
+from . import __version__
 from .errors import CloakError, WrongPasswordOrCorrupted
 from .policy import check_password_strength
 from .vault import PartialDelete, lock_folder, unlock_file
@@ -74,12 +75,15 @@ def _cmd_lock(args) -> int:
             folder, password,
             progress=progress,
             anonymous=args.anonymous,
+            keep_original=args.keep_original,
             portable_names=not args.allow_nonportable_names,
         )
     finally:
         if progress:
             _say("")
     print(f"Locked: {locked}")
+    if args.keep_original:
+        _say("Your original folder was kept. Delete it yourself once you have checked the locked copy.")
     return 0
 
 
@@ -133,11 +137,14 @@ def _cmd_uninstall_shell(args) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="cloak", description="Lock folders with a password.")
+    parser.add_argument("--version", action="version", version=f"cloak {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     lock = sub.add_parser("lock", help="encrypt a folder into <folder>.locked")
     lock.add_argument("folder")
     lock.add_argument("--yes", action="store_true", help="skip the confirmation question")
+    lock.add_argument("--keep-original", action="store_true",
+                      help="keep the original folder (a safe first test run: nothing is deleted)")
     lock.add_argument("--anonymous", action="store_true",
                       help="use a random file name so it does not reveal the folder name")
     lock.add_argument("--allow-nonportable-names", action="store_true",

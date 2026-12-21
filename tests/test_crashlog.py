@@ -1,5 +1,6 @@
 import sys
 
+import cloak
 from cloak import crashlog
 
 
@@ -43,3 +44,9 @@ def test_logs_the_command_word_but_never_paths(tmp_path, monkeypatch):
     raise_and_log(log)
     text = log.read_text(encoding="utf-8")
     assert "lock" in text and "Secret Plans" not in text
+
+
+def test_log_says_which_version_crashed(tmp_path):
+    log = tmp_path / "crash.log"
+    raise_and_log(log)
+    assert cloak.__version__ in log.read_text(encoding="utf-8")

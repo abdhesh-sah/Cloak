@@ -210,6 +210,7 @@ def lock_folder(
     progress: ProgressFn | None = None,
     anonymous: bool = False,
     portable_names: bool = True,
+    keep_original: bool = False,
 ) -> Path:
     """Lock `folder` into `<folder>.locked` next to it, then delete the original.
 
@@ -219,6 +220,8 @@ def lock_folder(
     anonymous=True names the output `locked-<random>.locked` so the file name does not
     reveal the folder name (the real name is stored inside, encrypted, and restored on
     unlock). portable_names=True refuses names Windows cannot create.
+    keep_original=True leaves the original folder in place (a safe first test run):
+    the encrypted copy is still written and verified, but nothing is deleted.
     `progress` may raise Cancelled at any point before the original is deleted.
     """
     if not password:
@@ -259,6 +262,9 @@ def lock_folder(
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+    if keep_original:
+        return final
 
     try:
         _remove_tree(root)
