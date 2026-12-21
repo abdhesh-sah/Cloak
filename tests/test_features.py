@@ -155,3 +155,17 @@ def test_unlock_checks_free_space_first(tmp_path, folder, monkeypatch):
     with pytest.raises(InsufficientSpace):
         unlock_file(locked, PW)
     assert names(tmp_path) == ["Docs.locked"]
+
+
+# ---------- Ctrl+C is also a safe cancel ----------
+
+def test_ctrl_c_while_locking_leaves_original_untouched(tmp_path, folder):
+    before = snapshot(folder)
+
+    def interrupt(phase, done, total):
+        if phase == "encrypting" and done > 0:
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        lock_folder(folder, PW, FAST, progress=interrupt)
+    assert snapshot(folder) == before and names(tmp_path) == ["Docs"]

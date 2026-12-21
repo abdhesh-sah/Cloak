@@ -110,4 +110,4 @@ suite on Windows, Linux and macOS. `examples/` has small demo and benchmark scri
 
 ## License
 
-No license has been chosen yet. Add a `LICENSE` file before publishing.
+MIT. See [LICENSE](LICENSE).

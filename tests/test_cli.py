@@ -95,3 +95,13 @@ def test_third_wrong_password_ends_with_a_friendly_message(tmp_path, folder, mon
     assert cli.main(["unlock", str(tmp_path / "Docs.locked")]) == 1
     assert "No attempts left" in capsys.readouterr().err
     assert (tmp_path / "Docs.locked").exists()
+
+
+def test_ctrl_c_is_reported_as_cancelled(tmp_path, folder, monkeypatch, capsys):
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    answers(monkeypatch, GOOD, GOOD)
+    monkeypatch.setattr(cli, "lock_folder", interrupted)
+    assert cli.main(["lock", str(folder), "--yes"]) == 130
+    assert "Cancelled" in capsys.readouterr().err
