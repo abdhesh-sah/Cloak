@@ -31,6 +31,8 @@ cloak lock "Secret Photos" --anonymous        # -> locked-1a2b3c4d.locked (file 
 cloak lock "Secret Photos" --keep-original    # safe first test run: nothing is deleted
 cloak unlock "Secret Photos.locked"           # restores the folder next to the file
 cloak unlock x.locked --dest D:\restore --keep-locked
+cloak edit "Secret Photos.locked"              # unlock, work on it, lock again (Enter, Ctrl+C, or when you walk away)
+cloak lock "Secret Photos" --replace          # update an existing .locked file (old version kept as .prev)
 
 cloak --version
 cloak install-shell                           # Windows: right-click "Lock with Cloak", double-click .locked to unlock
@@ -43,6 +45,37 @@ runs, repeated patterns, or common passwords disguised with digits and symbols).
 **Four or more random words** make an excellent password.
 **If you forget the password, the data cannot be recovered. By anyone. Ever.**
 
+## Edit in place (auto-relock)
+
+`cloak edit "Secret Photos.locked"` (or tick **Open for editing** when unlocking in the GUI)
+unlocks the folder next to the file, **keeps the `.locked` file**, and locks the folder again
+when you press Enter / **Lock now**, or after 10 minutes (adjustable) with no keyboard or
+mouse input anywhere on the PC (Windows). While it is open, the files are plain on disk:
+anyone using the PC can read them, so close the session when you are done.
+
+How it stays safe:
+
+- Locking again re-encrypts, **verifies**, and only then replaces the `.locked` file
+  atomically. The version from before the session is kept as `<name>.locked.prev`
+  (one generation; a hard link, so it costs no extra space on NTFS). Deleted a file by
+  mistake? Rename or unlock the `.prev` file.
+- If anything fails before the replacement (disk full, a file changed while locking,
+  Cancel), the folder and the old `.locked` file are exactly as they were, and you can try
+  again.
+- If the `.locked` file was changed by something else while the folder was open, Cloak
+  refuses to overwrite it.
+- If the new file was saved but the folder could not be fully removed (a program still
+  has a file open), the session is **over**: your changes are safe in the `.locked` file,
+  and the leftover folder must be deleted by hand. It is never locked again, because it
+  may be incomplete.
+- After a crash or power cut the plain folder and the old `.locked` file are both still
+  there. Update the file with `cloak lock "<folder>" --replace`.
+
+Limits: the idle timer watches input, not file activity, so a long video or a download
+running while you are away can be locked out from under you (the lock then fails safely if
+a program holds the files open). Windows locking (Win+L), sleep and sign-out are not
+detected separately: the idle timer simply keeps counting.
+
 ## Safety guarantees
 
 - The original is deleted only after the encrypted file is written, flushed to disk,
@@ -52,7 +85,9 @@ runs, repeated patterns, or common passwords disguised with digits and symbols).
 - Unlocking extracts into a temporary directory, authenticates the *entire* file, and
   only then moves the folder into place. A wrong password or damaged file leaves the
   `.locked` file untouched and no partial output behind.
-- Nothing is ever overwritten. Existing targets abort the operation.
+- Nothing is ever overwritten, with one exception you must ask for (`--replace`, or an
+  editing session): an existing `.locked` file is replaced atomically only after the new
+  one is verified, and the old one is kept as `.prev`.
 - Links/junctions, drive roots, system folders, your profile folder and the folder the
   program is running from are refused. Free disk space is checked before locking and
   before unlocking.
@@ -118,6 +153,21 @@ format version), never regenerate the fixture to make the test pass.
 Tests for Windows-only code (`winshell`) are skipped on other systems; CI runs the
 suite on Windows, Linux and macOS. `examples/` has small demo and benchmark scripts
 (run them from the repository root).
+
+## Windows installer
+
+```
+.\packaging\build.ps1                       # builds dist\Cloak (needed first)
+winget install JRSoftware.InnoSetup          # once
+.\installer\build-installer.ps1             # -> ..\Cloak-releases\Cloak-Setup-<version>.exe
+```
+
+`Cloak-Setup-<version>.exe` installs for the current user only (no administrator rights),
+adds a Start menu entry, registers the right-click menu and `.locked` association through
+`Cloak.exe install-shell --quiet`, and the normal Windows **Uninstall** removes both again.
+It never touches your `.locked` files or folders. Like the program, the installer is unsigned.
+If you copied Cloak to `%LOCALAPPDATA%\Programs\Cloak` by hand before, delete that folder
+first (after `Cloak.exe uninstall-shell`) so no old files are left behind.
 
 ## Windows program (no Python needed)
 

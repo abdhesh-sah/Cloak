@@ -63,6 +63,23 @@ def lock_form_state(password: str, repeat: str, understood: bool) -> tuple[str, 
     return message, ok
 
 
+def format_countdown(seconds: float) -> str:
+    """99.4 -> '01:40' (rounded up, so it never shows 00:00 before it is really time)."""
+    total = max(0, int(seconds) + (1 if seconds % 1 else 0))
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes:02d}:{secs:02d}"
+
+
+def parse_idle_minutes(text, default: int = 10, lowest: int = 1, highest: int = 240) -> int:
+    """Whatever the user typed in the minutes box -> a sane whole number of minutes."""
+    try:
+        value = int(float(str(text).strip()))
+    except ValueError:
+        return default
+    return min(highest, max(lowest, value))
+
+
 def detach_from_folder() -> None:
     """Move this process's working directory somewhere neutral.
 

@@ -2,11 +2,14 @@
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
-python packaging\make_icon.py
+if (-not (Test-Path "assets\cloak.ico")) {
+    python packaging\make_icon.py
+}
 
 pyinstaller --noconfirm --clean --windowed --onedir `
     --name Cloak `
     --icon assets\cloak.ico `
+    --add-data "assets\cloak.ico;assets" `
     --paths src `
     --collect-all argon2 `
     --collect-all _argon2_cffi_bindings `

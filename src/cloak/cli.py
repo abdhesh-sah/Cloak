@@ -1,13 +1,17 @@
-"""Command-line interface: `cloak lock <folder>` / `cloak unlock <file>`."""
+"""Command-line interface: `cloak lock <folder>` / `cloak unlock <file>` / `cloak edit <file>`."""
 
 import argparse
 import getpass
 import sys
+import threading
+import time
 from pathlib import Path
 
 from . import __version__
 from .errors import CloakError, WrongPasswordOrCorrupted
+from .idle import IdleTimer
 from .policy import check_password_strength
+from .session import EditSession
 from .vault import PartialDelete, lock_folder, unlock_file
 
 MAX_ATTEMPTS = 3
@@ -76,6 +80,7 @@ def _cmd_lock(args) -> int:
             progress=progress,
             anonymous=args.anonymous,
             keep_original=args.keep_original,
+            replace=args.replace,
             portable_names=not args.allow_nonportable_names,
         )
     finally:
@@ -84,6 +89,8 @@ def _cmd_lock(args) -> int:
     print(f"Locked: {locked}")
     if args.keep_original:
         _say("Your original folder was kept. Delete it yourself once you have checked the locked copy.")
+    if args.replace:
+        _say("If this replaced an existing .locked file, the old version is kept as <name>.locked.prev.")
     return 0
 
 
@@ -116,6 +123,79 @@ def _cmd_unlock(args) -> int:
     return 1  # not reached
 
 
+def _wait_until_done(timer: IdleTimer, poll: float = 1.0) -> str:
+    """Block until Enter is pressed (returns "enter") or the idle timer runs out ("idle")."""
+    pressed = threading.Event()
+
+    def waiter() -> None:
+        try:
+            _input("")
+        except EOFError:
+            return              # no terminal input at all: rely on the idle timer alone
+        pressed.set()
+
+    threading.Thread(target=waiter, daemon=True).start()
+    while not pressed.is_set():
+        if timer.expired():
+            return "idle"
+        time.sleep(poll)
+    return "enter"
+
+
+def _cmd_edit(args) -> int:
+    locked = Path(args.file)
+    if not locked.is_file():
+        _say(f"Error: not a file: {locked}")
+        return 1
+    session = None
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        password = _ask("Password: ")
+        progress = _progress_printer()
+        try:
+            session = EditSession.open(locked, password, progress=progress,
+                                       keep_previous=not args.no_backup)
+        except WrongPasswordOrCorrupted:
+            if progress:
+                _say("")
+            remaining = MAX_ATTEMPTS - attempt
+            if remaining == 0:
+                _say("Wrong password, or the file is damaged. No attempts left.")
+                return 1
+            _say(f"Wrong password, or the file is damaged. {remaining} attempt(s) left.")
+            continue
+        if progress:
+            _say("")
+        break
+    if session is None:
+        return 1
+
+    print(f"Unlocked for editing: {session.working}")
+    _say(f"It will be locked again when you press Enter, or after {args.idle_minutes} minutes "
+         "without keyboard or mouse activity. Ctrl+C also locks it.")
+    try:
+        _wait_until_done(IdleTimer(args.idle_minutes * 60))
+    except KeyboardInterrupt:
+        pass                    # Ctrl+C means "lock now"
+
+    _say("Locking again (encrypting, then verifying the result)...")
+    progress = _progress_printer()
+    try:
+        result = session.relock(progress=progress)
+    except BaseException:
+        if progress:
+            _say("")
+        if session.ended:
+            _say("Your changes ARE saved in the .locked file; only the leftover folder remains.")
+        else:
+            _say(f"Your folder is still unlocked at {session.working}.")
+            _say(f"Fix the problem, then run: cloak lock \"{session.working}\" --replace")
+        raise
+    if progress:
+        _say("")
+    print(f"Locked again: {result}")
+    return 0
+
+
 def _cmd_install_shell(args) -> int:
     from . import winshell
     winshell.install()
@@ -145,6 +225,9 @@ def main(argv: list[str] | None = None) -> int:
     lock.add_argument("--yes", action="store_true", help="skip the confirmation question")
     lock.add_argument("--keep-original", action="store_true",
                       help="keep the original folder (a safe first test run: nothing is deleted)")
+    lock.add_argument("--replace", action="store_true",
+                      help="update an existing .locked file with the folder's current contents "
+                           "(the old version is kept as <name>.locked.prev)")
     lock.add_argument("--anonymous", action="store_true",
                       help="use a random file name so it does not reveal the folder name")
     lock.add_argument("--allow-nonportable-names", action="store_true",
@@ -156,6 +239,15 @@ def main(argv: list[str] | None = None) -> int:
     unlock.add_argument("--keep-locked", action="store_true",
                         help="do not delete the .locked file afterwards")
 
+    edit = sub.add_parser(
+        "edit",
+        help="unlock a folder to work on it, then lock it again (on Enter, Ctrl+C or when you walk away)")
+    edit.add_argument("file")
+    edit.add_argument("--idle-minutes", type=int, default=10,
+                      help="lock again after this many minutes without keyboard or mouse input (default 10)")
+    edit.add_argument("--no-backup", action="store_true",
+                      help="do not keep the previous version as <name>.locked.prev")
+
     sub.add_parser("install-shell",
                    help="add 'Lock with Cloak' to the right-click menu and open .locked files with Cloak")
     sub.add_parser("uninstall-shell", help="remove the Explorer integration")
@@ -163,11 +255,14 @@ def main(argv: list[str] | None = None) -> int:
     handlers = {
         "lock": _cmd_lock,
         "unlock": _cmd_unlock,
+        "edit": _cmd_edit,
         "install-shell": _cmd_install_shell,
         "uninstall-shell": _cmd_uninstall_shell,
     }
 
     args = parser.parse_args(argv)
+    if args.command == "edit" and args.idle_minutes < 1:
+        parser.error("--idle-minutes must be at least 1")
     try:
         return handlers[args.command](args)
     except PartialDelete as e:

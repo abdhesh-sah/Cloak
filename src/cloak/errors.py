@@ -15,3 +15,11 @@ class WrongPasswordOrCorrupted(CloakError):
 
 class Cancelled(CloakError):
     """The user cancelled the operation. Nothing was changed."""
+
+
+class LockedFileChanged(CloakError):
+    """The .locked file was changed by something else while the folder was open."""
+
+
+class SessionEnded(CloakError):
+    """This editing session has already saved its result and cannot lock again."""

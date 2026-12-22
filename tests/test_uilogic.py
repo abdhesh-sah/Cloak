@@ -55,3 +55,26 @@ def test_cancelled_has_friendly_message_and_is_a_cloak_error():
 
 def test_wrong_password_message_mentions_caps_lock():
     assert "Caps Lock" in describe_error(WrongPasswordOrCorrupted())[1]
+
+
+# ---------- session helpers ----------
+
+import pytest as _pytest  # noqa: E402
+
+from cloak.uilogic import format_countdown, parse_idle_minutes  # noqa: E402
+
+
+@_pytest.mark.parametrize("seconds, text", [
+    (0, "00:00"), (0.2, "00:01"), (59, "00:59"), (61, "01:01"),
+    (600, "10:00"), (3599.5, "1:00:00"), (3661, "1:01:01"), (-5, "00:00"),
+])
+def test_format_countdown(seconds, text):
+    assert format_countdown(seconds) == text
+
+
+@_pytest.mark.parametrize("typed, minutes", [
+    ("10", 10), (" 25 ", 25), (7, 7), ("0", 1), ("-3", 1), ("9999", 240),
+    ("abc", 10), ("", 10), ("5.9", 5),
+])
+def test_parse_idle_minutes(typed, minutes):
+    assert parse_idle_minutes(typed) == minutes

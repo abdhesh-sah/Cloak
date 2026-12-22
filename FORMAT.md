@@ -78,5 +78,7 @@ top-level entry, and must authenticate the whole file before accepting the resul
 
 - File name: `<folder name>.locked`, or `locked-<8 hex digits>.locked` in anonymous mode
   (the real name is inside the encrypted tar either way).
+- `<name>.locked.prev` is simply the previous `<name>.locked` (same format), kept when a
+  `.locked` file is updated with `--replace` or an editing session.
 - `src/cloak/cipher.py` contains an older in-memory format (also magic `CLOK`, version
   `1`). It is not used for folders and is not described here.

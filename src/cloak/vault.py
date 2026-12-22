@@ -190,6 +190,26 @@ def _verify(
         )
 
 
+def _keep_previous_version(final: Path) -> None:
+    """Keep the current file as <name>.prev (one generation) before it is replaced.
+
+    A hard link costs no extra space; where the file system has none (FAT, exFAT)
+    the file is copied instead. If this fails, the caller aborts: better no update
+    than an update that cannot be undone.
+    """
+    prev = final.with_name(final.name + ".prev")
+    staging = final.with_name(f".cloak-prev-{secrets.token_hex(4)}.tmp")
+    try:
+        try:
+            os.link(final, staging)
+        except OSError:
+            shutil.copy2(final, staging)
+        os.replace(staging, prev)
+    except BaseException:
+        staging.unlink(missing_ok=True)
+        raise
+
+
 def _make_writable_and_retry(func, path, exc) -> None:
     os.chmod(path, stat.S_IWRITE)     # Windows refuses to delete read-only files
     func(path)
@@ -211,6 +231,9 @@ def lock_folder(
     anonymous: bool = False,
     portable_names: bool = True,
     keep_original: bool = False,
+    output: str | os.PathLike | None = None,
+    replace: bool = False,
+    keep_previous: bool = True,
 ) -> Path:
     """Lock `folder` into `<folder>.locked` next to it, then delete the original.
 
@@ -222,6 +245,10 @@ def lock_folder(
     unlock). portable_names=True refuses names Windows cannot create.
     keep_original=True leaves the original folder in place (a safe first test run):
     the encrypted copy is still written and verified, but nothing is deleted.
+    output=<path> chooses the .locked file instead of `<folder>.locked`.
+    replace=True lets the output replace an existing .locked file, atomically and only
+    after the new one is verified; with keep_previous=True the old file survives as
+    `<name>.prev` (one generation), so a mistake can be undone.
     `progress` may raise Cancelled at any point before the original is deleted.
     """
     if not password:
@@ -231,22 +258,33 @@ def lock_folder(
         raise ValueError(f"Not a folder: {root}")
     _check_safe_to_lock(root)
 
-    if anonymous:
+    if output is not None:
+        if anonymous:
+            raise ValueError("anonymous and output cannot be combined")
+        final = Path(os.path.abspath(output))
+        if not final.parent.is_dir():
+            raise ValueError(f"Not a folder: {final.parent}")
+        if final == root or final.is_relative_to(root):
+            raise ValueError("The output file cannot be inside the folder being locked")
+    elif anonymous:
         while True:
             final = root.with_name(f"locked-{secrets.token_hex(4)}{LOCKED_SUFFIX}")
             if not os.path.lexists(final):
                 break
     else:
         final = root.with_name(root.name + LOCKED_SUFFIX)
-        if os.path.lexists(final):
+    if os.path.lexists(final):
+        if not replace:
             raise TargetExists(f"{final.name} already exists")
+        if not final.is_file():
+            raise ValueError(f"Not a file: {final}")
 
     expected = _manifest(root)
     if portable_names:
         check_portable_names(rel for rel in expected if rel)
-    _check_space(root.parent, expected)
+    _check_space(final.parent, expected)
 
-    fd, tmp_name = tempfile.mkstemp(dir=root.parent, prefix=".cloak-", suffix=".tmp")
+    fd, tmp_name = tempfile.mkstemp(dir=final.parent, prefix=".cloak-", suffix=".tmp")
     tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "wb") as f:
@@ -257,7 +295,10 @@ def lock_folder(
             os.fsync(f.fileno())
         _verify(tmp, password, expected, progress)
         if os.path.lexists(final):
-            raise TargetExists(f"{final.name} already exists")
+            if not replace:
+                raise TargetExists(f"{final.name} already exists")
+            if keep_previous:
+                _keep_previous_version(final)
         os.replace(tmp, final)
     except BaseException:
         tmp.unlink(missing_ok=True)
